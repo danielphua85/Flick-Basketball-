@@ -33,20 +33,18 @@
       <div id="big">Welcome to Coach Daniel Game</div>
       <div class="small" style="line-height:1.35;margin-bottom:12px">
         <b>How to play:</b><br>
-        1) Make a <b>fist</b> (READY).<br>
-        2) <b>Flick</b> your index finger to shoot.<br>
-        3) Score <b>10 pts</b> per ball in. 20 balls total. Win at <b>100 pts</b>.
+        1) Use your <b>index finger</b> to hold and move the ball (only in the <b>bottom 1/3</b> zone).<br>
+        2) <b>Flick</b> to shoot. Flick speed = power. Too strong = overshoot.<br>
+        3) Ball in hoop = <b>+10</b>. 20 balls total. Win at <b>100</b>.
       </div>
-
       <div class="row" style="justify-content:center;margin-bottom:12px">
         <span class="pill">Easy: hoop still</span>
         <span class="pill">Medium: slow move</span>
         <span class="pill">Hard: fast move</span>
       </div>
-
       <button id="startBtn">Start (enable camera)</button>
       <div class="small" style="margin-top:10px;opacity:.85">
-        Tip: Use good lighting. Keep hand ~30–60cm from camera.
+        Tip: Good lighting helps a lot.
       </div>
     </div>
   </div>
@@ -75,10 +73,9 @@
   </div>
 
   <div id="msg">
-    <div class="panel" id="tipBox">Make a fist to READY → flick index to shoot</div>
+    <div class="panel" id="tipBox">Use index to hold ball in bottom zone → flick to shoot</div>
   </div>
 
-  <!-- MediaPipe Hands -->
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.min.js"></script>
 
   <script>
@@ -103,7 +100,6 @@
     function setStatus(t){ statusEl.textContent = t; }
     function setTip(t){ tipBox.textContent = t; }
 
-    // Canvas resize
     function resize(){
       canvas.width = Math.floor(innerWidth * devicePixelRatio);
       canvas.height = Math.floor(innerHeight * devicePixelRatio);
@@ -114,9 +110,9 @@
     addEventListener('resize', resize);
     resize();
 
-    // ------- Game settings -------
+    // ------- Level settings -------
     let level = "Easy";
-    let hoopSpeed = 0; // pixels/sec
+    let hoopSpeed = 0;
     function setLevel(l){
       level = l;
       if(l==="Easy") hoopSpeed = 0;
@@ -130,58 +126,42 @@
     let score = 0;
     let ballsLeft = 20;
     let gameOver = false;
+    let started = false;
+
+    // Control zone = bottom 1/3 of the screen
+    function zoneTopY(){ return innerHeight * (2/3); }
 
     // Hoop
-    let hoop = {
-      y: 160,
-      x: innerWidth/2,
-      dir: 1,
-      width: 90,   // rim radius-ish
-      thickness: 10
-    };
+    let hoop = { y: 160, x: innerWidth/2, dir: 1, width: 90 };
 
-    // Ball physics (2D arcade)
-    let ball = null; // {x,y,vx,vy,r,active,scored}
-    const GRAV = 1400; // px/s^2
+    // Ball
+    let ball = null; // {x,y,vx,vy,r,mode,scored,prevY}
+    // mode: "hold" or "fly"
+    const GRAV = 1400;
 
-    // Launch point
     function launchPoint(){
       return { x: innerWidth/2, y: innerHeight - 140 };
     }
 
-    // ------- Hand tracking state -------
-    let started = false;
-    let lastLandmarks = null;
-    let lastTime = performance.now();
-
-    // Ready / shoot logic
-    let fistStableFrames = 0;
-    let ready = false;
-    let shotCooldown = 0;
-    let lastIndexPos = null;
-    let lastIndexVel = 0;
-
-    // Anti-spam: require release before next ready
-    let mustOpenHand = true;
+    // Hand tracking history
+    let lastIndex = null;    // {x,y,t}
+    let smoothedVel = 0;     // normalized coords/sec
+    let cooldown = 0;        // seconds after shot/drop to prevent immediate retrigger
 
     function resetGame(){
       score = 0;
       ballsLeft = 20;
       gameOver = false;
       ball = null;
-      ready = false;
-      fistStableFrames = 0;
-      shotCooldown = 0;
-      mustOpenHand = true;
-      lastIndexPos = null;
-      lastIndexVel = 0;
-
       hoop.x = innerWidth/2;
       hoop.dir = 1;
+      lastIndex = null;
+      smoothedVel = 0;
+      cooldown = 0;
 
       scorePill.textContent = `Score: ${score}`;
       ballsPill.textContent = `Balls: ${ballsLeft}`;
-      setTip("Make a fist to READY → flick index to shoot");
+      setTip("Use index to hold ball in bottom zone → flick to shoot");
       setStatus("Hand tracking running…");
     }
 
@@ -190,89 +170,58 @@
     medBtn.addEventListener('click', ()=>setLevel("Medium"));
     hardBtn.addEventListener('click', ()=>setLevel("Hard"));
 
-    // ------- Fist detection (simple + stable) -------
-    // Landmarks indices (MediaPipe Hands):
-    // wrist 0
-    // index tip 8, middle tip 12, ring tip 16, pinky tip 20
-    // palm-ish: index mcp 5, middle mcp 9, ring mcp 13, pinky mcp 17
-    function dist(a,b){
-      const dx=a.x-b.x, dy=a.y-b.y;
-      return Math.sqrt(dx*dx+dy*dy);
+    function spawnBallAt(x, y){
+      ball = { x, y, vx:0, vy:0, r:14, mode:"hold", scored:false, prevY:y };
     }
 
-    function isFist(lm){
-      // Use distance of each fingertip to its MCP joint.
-      const idx = dist(lm[8], lm[5]);
-      const mid = dist(lm[12], lm[9]);
-      const ring= dist(lm[16], lm[13]);
-      const pink= dist(lm[20], lm[17]);
-
-      // If all are short → fingers curled
-      return (idx < 0.18 && mid < 0.20 && ring < 0.20 && pink < 0.22);
+    function dropBallOut(){
+      // Ball considered dropped out of control zone
+      if(!ball) return;
+      ballsLeft--;
+      ballsPill.textContent = `Balls: ${ballsLeft}`;
+      ball = null;
+      cooldown = 0.35;
+      setTip("Dropped out ❌ Keep ball inside bottom zone");
+      if(ballsLeft <= 0) endGame();
     }
 
-    function isOpenEnough(lm){
-      // opposite: fingertips far from MCP (hand open) to "reset"
-      const idx = dist(lm[8], lm[5]);
-      const mid = dist(lm[12], lm[9]);
-      return (idx > 0.22 || mid > 0.24);
-    }
-
-    // Flick detection:
-    // When READY, detect sudden increase in index tip speed OR rapid extension.
-    function computeIndexVelocity(lm, dt){
-      const p = lm[8];
-      if(!lastIndexPos){
-        lastIndexPos = {x:p.x, y:p.y};
-        return 0;
+    function endGame(){
+      gameOver = true;
+      if(score >= 100){
+        setTip(`YOU WIN! Score ${score}`);
+        setStatus("Win ✅");
+      } else {
+        setTip(`GAME OVER. Score ${score} (need 100)`);
+        setStatus("Lose ❌");
       }
-      const vx = (p.x - lastIndexPos.x)/dt;
-      const vy = (p.y - lastIndexPos.y)/dt;
-      lastIndexPos = {x:p.x, y:p.y};
-      // speed in normalized coords per second
-      return Math.sqrt(vx*vx + vy*vy);
     }
 
-    function spawnBall(){
-      const lp = launchPoint();
-      ball = { x: lp.x, y: lp.y, vx: 0, vy: 0, r: 14, active: false, scored:false, prevY: lp.y };
-    }
-
-    function shootBall(powerNorm){
+    function shootBall(powerNorm, aimDx){
       if(!ball || ballsLeft<=0) return;
 
-      // Convert normalized speed to power
-      // powerNorm typical: 0.5~4 (depends device). We'll clamp.
-      const p = Math.max(0.4, Math.min(powerNorm, 4.5));
+      // powerNorm is normalized speed/sec. Clamp.
+      const p = Math.max(0.5, Math.min(powerNorm, 5.0));
 
-      // Aim a bit towards current hoop X (arcade assist)
-      const lp = launchPoint();
-      const dx = (hoop.x - lp.x);
-      const aim = dx / 900; // keep small
+      // Overshoot behavior: very high p -> very strong shot
+      const vy = - (520 + p*280);  // upward
+      const vx = (aimDx * (520 + p*160)); // sideways aim assist
 
-      // If flick too strong, overshoot easily (your requirement)
-      // Upward speed:
-      const vy = - (520 + p*260);  // more p = stronger upward
-      // Side speed:
-      const vx = (aim * (420 + p*120));
-
-      ball.x = lp.x; ball.y = lp.y;
+      // Convert hold -> fly
+      ball.mode = "fly";
       ball.vx = vx;
       ball.vy = vy;
-      ball.active = true;
       ball.scored = false;
       ball.prevY = ball.y;
 
       ballsLeft--;
       ballsPill.textContent = `Balls: ${ballsLeft}`;
-      ready = false;
-      fistStableFrames = 0;
-      mustOpenHand = true;
-      shotCooldown = 0.65; // seconds
-      setTip("Shot! Make a fist to load next ball");
+      cooldown = 0.65;
+      setTip("Shot! Hold next ball in bottom zone");
+      if(ballsLeft <= 0){
+        // Let last ball finish flying, then end
+      }
     }
 
-    // ------- Hoop movement -------
     function updateHoop(dt){
       if(hoopSpeed<=0) return;
       hoop.x += hoop.dir * hoopSpeed * dt;
@@ -281,21 +230,19 @@
       if(hoop.x > innerWidth - margin){ hoop.x = innerWidth - margin; hoop.dir = -1; }
     }
 
-    // ------- Ball update + scoring -------
     function updateBall(dt){
       if(!ball) return;
 
-      if(ball.active){
+      if(ball.mode === "fly"){
         ball.prevY = ball.y;
         ball.vy += GRAV * dt;
         ball.x += ball.vx * dt;
         ball.y += ball.vy * dt;
 
-        // Score check: ball crosses hoop line downward within rim radius
+        // Score check
         const rimY = hoop.y;
         const rimR = hoop.width/2;
-
-        const crossedDown = (ball.prevY < rimY && ball.y >= rimY); // moving downward through rim Y
+        const crossedDown = (ball.prevY < rimY && ball.y >= rimY);
         const withinX = Math.abs(ball.x - hoop.x) < (rimR - 6);
 
         if(!ball.scored && crossedDown && withinX && ball.vy > 0){
@@ -305,47 +252,44 @@
           setTip("SWISH! +10");
         }
 
-        // Miss conditions: off screen or below bottom
-        if(ball.y > innerHeight + 120 || ball.x < -120 || ball.x > innerWidth + 120 || ball.y < -220){
-          ball.active = false;
-          // prepare next ball only when fist ready again
-          if(ballsLeft > 0){
-            setTip("Make a fist to READY next ball");
-          } else {
-            // End game
-            gameOver = true;
-            if(score >= 100){
-              setTip(`YOU WIN! Score ${score}`);
-              setStatus("Win ✅");
-            } else {
-              setTip(`GAME OVER. Score ${score} (need 100 to win)`);
-              setStatus("Lose ❌");
-            }
-          }
+        // End conditions
+        if(ball.y > innerHeight + 120 || ball.x < -120 || ball.x > innerWidth + 120 || ball.y < -260){
+          ball = null;
+          if(ballsLeft <= 0) endGame();
+          else setTip("Hold a new ball in bottom zone");
         }
       } else {
-        // idle ball sits at launch point if exists
-        const lp = launchPoint();
-        ball.x = lp.x; ball.y = lp.y;
+        // "hold" mode position set by hand
       }
     }
 
-    // ------- Draw -------
     function draw(){
-      // Clear overlay canvas (video is behind)
       ctx.clearRect(0,0,innerWidth,innerHeight);
+
+      // Draw control zone overlay (bottom 1/3)
+      ctx.save();
+      ctx.globalAlpha = 0.12;
+      ctx.fillStyle = "#00ff88";
+      ctx.fillRect(0, zoneTopY(), innerWidth, innerHeight - zoneTopY());
+      ctx.globalAlpha = 0.25;
+      ctx.strokeStyle = "#00ff88";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, zoneTopY());
+      ctx.lineTo(innerWidth, zoneTopY());
+      ctx.stroke();
+      ctx.restore();
 
       // Hoop
       ctx.save();
       ctx.globalAlpha = 0.95;
       ctx.lineWidth = 10;
       ctx.strokeStyle = "rgba(255,255,255,0.95)";
-      // rim line
       ctx.beginPath();
       ctx.moveTo(hoop.x - hoop.width/2, hoop.y);
       ctx.lineTo(hoop.x + hoop.width/2, hoop.y);
       ctx.stroke();
-      // backboard (simple)
+      // backboard
       ctx.globalAlpha = 0.6;
       ctx.lineWidth = 6;
       ctx.beginPath();
@@ -372,8 +316,6 @@
         ctx.beginPath();
         ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI*2);
         ctx.fill();
-
-        // highlight
         ctx.globalAlpha = 0.25;
         ctx.fillStyle = "#fff";
         ctx.beginPath();
@@ -382,17 +324,17 @@
         ctx.restore();
       }
 
-      // Ready indicator
+      // Instruction hint
       ctx.save();
-      ctx.globalAlpha = 0.9;
-      ctx.fillStyle = ready ? "rgba(0,255,120,0.95)" : "rgba(255,255,255,0.6)";
-      ctx.font = "800 14px system-ui,-apple-system,Segoe UI,Roboto,Arial";
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = "rgba(255,255,255,0.85)";
+      ctx.font = "900 14px system-ui,-apple-system,Segoe UI,Roboto,Arial";
       ctx.textAlign = "center";
-      ctx.fillText(ready ? "READY ✅ Flick to shoot" : "Make a fist to READY", innerWidth/2, innerHeight - 60);
+      ctx.fillText(gameOver ? "Game ended" : "Control zone = bottom 1/3", innerWidth/2, zoneTopY() - 14);
       ctx.restore();
     }
 
-    // ------- MediaPipe setup -------
+    // ------- MediaPipe -------
     const hands = new Hands({
       locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
     });
@@ -405,6 +347,14 @@
 
     let lastSeenHandAt = 0;
 
+    // Helpers for normalized-to-screen conversion:
+    function normToScreen(p){
+      // video mirrored, so flip X for natural control
+      const x = (1 - p.x) * innerWidth;
+      const y = (p.y) * innerHeight;
+      return { x, y };
+    }
+
     hands.onResults((results) => {
       const lm = results.multiHandLandmarks && results.multiHandLandmarks[0];
       if(!lm){
@@ -415,61 +365,67 @@
       }
       lastSeenHandAt = performance.now();
       setStatus("Hand detected ✅");
-
-      // If game ended, ignore input
       if(gameOver) return;
 
-      // Cooldown reduces accidental double-shots
-      // (handled in main loop too)
-
-      // Require open hand before new READY (prevents spam)
-      if(mustOpenHand && isOpenEnough(lm)){
-        mustOpenHand = false;
-      }
-
-      const fist = isFist(lm);
-
-      // READY logic
-      if(fist && !mustOpenHand){
-        fistStableFrames++;
-        if(fistStableFrames >= 10 && !ready){
-          ready = true;
-          // Spawn a ball if none / inactive
-          if(!ball) spawnBall();
-          if(ball && ball.active === false){
-            // keep it parked
-          }
-          setTip("READY ✅ Now flick your index finger!");
-        }
-      } else {
-        fistStableFrames = Math.max(0, fistStableFrames - 2);
-        if(fistStableFrames === 0 && !ready){
-          // keep tip
-        }
-      }
-
-      // Flick detection only when READY and cooldown finished
+      // Index fingertip = landmark 8
+      const idx = normToScreen(lm[8]);
       const now = performance.now();
-      const dt = Math.max(1/120, (now - lastTime)/1000);
-      lastTime = now;
 
-      const v = computeIndexVelocity(lm, dt);
-      lastIndexVel = 0.75*lastIndexVel + 0.25*v;
+      // velocity in screen space / sec
+      if(!lastIndex) lastIndex = { x: idx.x, y: idx.y, t: now };
+      const dt = Math.max(0.008, (now - lastIndex.t)/1000);
+      const vx = (idx.x - lastIndex.x) / dt;
+      const vy = (idx.y - lastIndex.y) / dt;
+      const speedPx = Math.sqrt(vx*vx + vy*vy);
+      lastIndex = { x: idx.x, y: idx.y, t: now };
 
-      // Extra signal: index extension amount
-      const idxExt = dist(lm[8], lm[5]); // bigger when index opens
+      // convert speed to a normalized-ish power value
+      const speedNorm = speedPx / 600; // tune
+      smoothedVel = 0.75*smoothedVel + 0.25*speedNorm;
 
-      // Trigger shot:
-      // - ready true
-      // - cooldown <= 0
-      // - index speed high OR extension high quickly
-      if(ready && shotCooldown <= 0){
-        const speedTrigger = lastIndexVel > 2.2;      // tune if needed
-        const extendTrigger = idxExt > 0.26 && lastIndexVel > 1.2;
+      // cooldown
+      // (handled in main loop too, but safe here)
+      // HOLD logic:
+      const inZone = idx.y >= zoneTopY();
 
-        if(speedTrigger || extendTrigger){
-          // power uses velocity; clamp inside shootBall()
-          shootBall(lastIndexVel);
+      if(cooldown > 0) {
+        // ignore new hold/shoot briefly
+        return;
+      }
+
+      // If no ball and still balls left: allow hold ONLY when finger is in zone
+      if(!ball && ballsLeft > 0){
+        if(inZone){
+          // spawn at finger position but clamp inside zone
+          const yClamped = Math.max(zoneTopY()+20, Math.min(idx.y, innerHeight - 40));
+          const xClamped = Math.max(20, Math.min(idx.x, innerWidth - 20));
+          spawnBallAt(xClamped, yClamped);
+          setTip("Holding ball ✅ Flick to shoot");
+        } else {
+          setTip("Move finger into bottom zone to hold ball");
+        }
+        return;
+      }
+
+      // If holding ball (mode=hold), move it with finger INSIDE zone only
+      if(ball && ball.mode === "hold"){
+        if(!inZone){
+          // If finger leaves zone while holding → drop out (your rule)
+          dropBallOut();
+          return;
+        }
+        // clamp move
+        ball.x = Math.max(20, Math.min(idx.x, innerWidth - 20));
+        ball.y = Math.max(zoneTopY()+20, Math.min(idx.y, innerHeight - 40));
+
+        // Flick detection: fast burst + upward-ish movement
+        // If too sensitive, increase threshold.
+        const flick = smoothedVel > 2.3 && vy < -450;
+        if(flick){
+          // aim: small assist toward hoop
+          const lp = launchPoint();
+          const aimDx = (hoop.x - ball.x) / 900;
+          shootBall(smoothedVel, aimDx);
         }
       }
     });
@@ -483,7 +439,6 @@
       await video.play();
     }
 
-    // ------- Main loop -------
     function loop(){
       if(!started){
         requestAnimationFrame(loop);
@@ -496,18 +451,9 @@
 
       if(!gameOver){
         updateHoop(dt);
-        if(shotCooldown > 0) shotCooldown -= dt;
-
-        // If READY but no ball, spawn it
-        if(ready && !ball && ballsLeft > 0) spawnBall();
-        // If not ready and ball missing but balls remain, we wait for fist
-
-        // Update ball
+        if(cooldown > 0) cooldown -= dt;
         updateBall(dt);
-
-        // If we used up balls and ball is inactive, end already handled in updateBall
       }
-
       draw();
       requestAnimationFrame(loop);
     }
@@ -518,15 +464,10 @@
       setStatus("Camera on ✅ Loading hand tracking…");
       resetGame();
 
-      // Frame loop for hands
       async function handsFrame(){
         if(!started) return;
-        try{
-          await hands.send({ image: video });
-        }catch(e){
-          console.error(e);
-          setStatus("Hand model error (reload).");
-        }
+        try { await hands.send({ image: video }); }
+        catch(e){ console.error(e); setStatus("Hand model error (reload)."); }
         requestAnimationFrame(handsFrame);
       }
       handsFrame();
@@ -550,7 +491,6 @@
       }
     });
 
-    // Safety: show default status
     setStatus("Not started");
   </script>
 </body>
