@@ -1,0 +1,557 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>Flick Basketball - Coach Daniel</title>
+  <style>
+    html,body{margin:0;padding:0;overflow:hidden;background:#000;font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial}
+    #video{position:fixed;inset:0;width:100vw;height:100vh;object-fit:cover;transform:scaleX(-1);background:#000}
+    #c{position:fixed;inset:0;width:100vw;height:100vh}
+    #ui{position:fixed;left:12px;right:12px;top:12px;display:flex;gap:10px;justify-content:space-between;align-items:flex-start;z-index:10;color:#fff;text-shadow:0 2px 8px rgba(0,0,0,.7)}
+    .panel{background:rgba(0,0,0,.38);border:1px solid rgba(255,255,255,.15);border-radius:14px;padding:10px 12px;backdrop-filter:blur(6px)}
+    .title{font-weight:900;font-size:16px}
+    .small{font-size:12px;opacity:.9}
+    .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px}
+    button{border:0;border-radius:12px;padding:10px 12px;font-weight:900;background:rgba(255,255,255,.18);color:#fff}
+    button:active{transform:scale(.98)}
+    #msg{position:fixed;left:12px;right:12px;bottom:14px;z-index:10}
+    #msg .panel{font-size:14px}
+    #overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;z-index:20;background:rgba(0,0,0,.66);padding:18px;color:#fff;text-align:center}
+    #card{max-width:560px;width:100%;background:rgba(20,20,20,.88);border:1px solid rgba(255,255,255,.18);border-radius:18px;padding:18px}
+    #big{font-size:22px;font-weight:1000;margin-bottom:8px}
+    #startBtn{width:100%;padding:14px 12px;border-radius:14px;font-size:16px;background:rgba(255,255,255,.22)}
+    .pill{display:inline-flex;gap:6px;align-items:center;padding:6px 10px;border-radius:999px;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.12);font-weight:800;font-size:12px}
+  </style>
+</head>
+<body>
+  <video id="video" playsinline muted></video>
+  <canvas id="c"></canvas>
+
+  <div id="overlay">
+    <div id="card">
+      <div id="big">Welcome to Coach Daniel Game</div>
+      <div class="small" style="line-height:1.35;margin-bottom:12px">
+        <b>How to play:</b><br>
+        1) Make a <b>fist</b> (READY).<br>
+        2) <b>Flick</b> your index finger to shoot.<br>
+        3) Score <b>10 pts</b> per ball in. 20 balls total. Win at <b>100 pts</b>.
+      </div>
+
+      <div class="row" style="justify-content:center;margin-bottom:12px">
+        <span class="pill">Easy: hoop still</span>
+        <span class="pill">Medium: slow move</span>
+        <span class="pill">Hard: fast move</span>
+      </div>
+
+      <button id="startBtn">Start (enable camera)</button>
+      <div class="small" style="margin-top:10px;opacity:.85">
+        Tip: Use good lighting. Keep hand ~30–60cm from camera.
+      </div>
+    </div>
+  </div>
+
+  <div id="ui">
+    <div class="panel" style="flex:1">
+      <div class="title">Welcome to Coach Daniel Game</div>
+      <div class="row">
+        <div class="pill" id="scorePill">Score: 0</div>
+        <div class="pill" id="ballsPill">Balls: 20</div>
+        <div class="pill" id="levelPill">Level: Easy</div>
+      </div>
+      <div class="small" id="status" style="margin-top:6px">Not started</div>
+    </div>
+
+    <div class="panel">
+      <div class="row" style="margin:0">
+        <button id="easyBtn">Easy</button>
+        <button id="medBtn">Medium</button>
+        <button id="hardBtn">Hard</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button id="resetBtn">Reset</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="msg">
+    <div class="panel" id="tipBox">Make a fist to READY → flick index to shoot</div>
+  </div>
+
+  <!-- MediaPipe Hands -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.min.js"></script>
+
+  <script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+
+    const overlay = document.getElementById('overlay');
+    const startBtn = document.getElementById('startBtn');
+
+    const statusEl = document.getElementById('status');
+    const tipBox = document.getElementById('tipBox');
+    const scorePill = document.getElementById('scorePill');
+    const ballsPill = document.getElementById('ballsPill');
+    const levelPill = document.getElementById('levelPill');
+
+    const easyBtn = document.getElementById('easyBtn');
+    const medBtn  = document.getElementById('medBtn');
+    const hardBtn = document.getElementById('hardBtn');
+    const resetBtn = document.getElementById('resetBtn');
+
+    function setStatus(t){ statusEl.textContent = t; }
+    function setTip(t){ tipBox.textContent = t; }
+
+    // Canvas resize
+    function resize(){
+      canvas.width = Math.floor(innerWidth * devicePixelRatio);
+      canvas.height = Math.floor(innerHeight * devicePixelRatio);
+      canvas.style.width = innerWidth + "px";
+      canvas.style.height = innerHeight + "px";
+      ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);
+    }
+    addEventListener('resize', resize);
+    resize();
+
+    // ------- Game settings -------
+    let level = "Easy";
+    let hoopSpeed = 0; // pixels/sec
+    function setLevel(l){
+      level = l;
+      if(l==="Easy") hoopSpeed = 0;
+      if(l==="Medium") hoopSpeed = 120;
+      if(l==="Hard") hoopSpeed = 240;
+      levelPill.textContent = `Level: ${level}`;
+    }
+    setLevel("Easy");
+
+    // ------- Game state -------
+    let score = 0;
+    let ballsLeft = 20;
+    let gameOver = false;
+
+    // Hoop
+    let hoop = {
+      y: 160,
+      x: innerWidth/2,
+      dir: 1,
+      width: 90,   // rim radius-ish
+      thickness: 10
+    };
+
+    // Ball physics (2D arcade)
+    let ball = null; // {x,y,vx,vy,r,active,scored}
+    const GRAV = 1400; // px/s^2
+
+    // Launch point
+    function launchPoint(){
+      return { x: innerWidth/2, y: innerHeight - 140 };
+    }
+
+    // ------- Hand tracking state -------
+    let started = false;
+    let lastLandmarks = null;
+    let lastTime = performance.now();
+
+    // Ready / shoot logic
+    let fistStableFrames = 0;
+    let ready = false;
+    let shotCooldown = 0;
+    let lastIndexPos = null;
+    let lastIndexVel = 0;
+
+    // Anti-spam: require release before next ready
+    let mustOpenHand = true;
+
+    function resetGame(){
+      score = 0;
+      ballsLeft = 20;
+      gameOver = false;
+      ball = null;
+      ready = false;
+      fistStableFrames = 0;
+      shotCooldown = 0;
+      mustOpenHand = true;
+      lastIndexPos = null;
+      lastIndexVel = 0;
+
+      hoop.x = innerWidth/2;
+      hoop.dir = 1;
+
+      scorePill.textContent = `Score: ${score}`;
+      ballsPill.textContent = `Balls: ${ballsLeft}`;
+      setTip("Make a fist to READY → flick index to shoot");
+      setStatus("Hand tracking running…");
+    }
+
+    resetBtn.addEventListener('click', resetGame);
+    easyBtn.addEventListener('click', ()=>setLevel("Easy"));
+    medBtn.addEventListener('click', ()=>setLevel("Medium"));
+    hardBtn.addEventListener('click', ()=>setLevel("Hard"));
+
+    // ------- Fist detection (simple + stable) -------
+    // Landmarks indices (MediaPipe Hands):
+    // wrist 0
+    // index tip 8, middle tip 12, ring tip 16, pinky tip 20
+    // palm-ish: index mcp 5, middle mcp 9, ring mcp 13, pinky mcp 17
+    function dist(a,b){
+      const dx=a.x-b.x, dy=a.y-b.y;
+      return Math.sqrt(dx*dx+dy*dy);
+    }
+
+    function isFist(lm){
+      // Use distance of each fingertip to its MCP joint.
+      const idx = dist(lm[8], lm[5]);
+      const mid = dist(lm[12], lm[9]);
+      const ring= dist(lm[16], lm[13]);
+      const pink= dist(lm[20], lm[17]);
+
+      // If all are short → fingers curled
+      return (idx < 0.18 && mid < 0.20 && ring < 0.20 && pink < 0.22);
+    }
+
+    function isOpenEnough(lm){
+      // opposite: fingertips far from MCP (hand open) to "reset"
+      const idx = dist(lm[8], lm[5]);
+      const mid = dist(lm[12], lm[9]);
+      return (idx > 0.22 || mid > 0.24);
+    }
+
+    // Flick detection:
+    // When READY, detect sudden increase in index tip speed OR rapid extension.
+    function computeIndexVelocity(lm, dt){
+      const p = lm[8];
+      if(!lastIndexPos){
+        lastIndexPos = {x:p.x, y:p.y};
+        return 0;
+      }
+      const vx = (p.x - lastIndexPos.x)/dt;
+      const vy = (p.y - lastIndexPos.y)/dt;
+      lastIndexPos = {x:p.x, y:p.y};
+      // speed in normalized coords per second
+      return Math.sqrt(vx*vx + vy*vy);
+    }
+
+    function spawnBall(){
+      const lp = launchPoint();
+      ball = { x: lp.x, y: lp.y, vx: 0, vy: 0, r: 14, active: false, scored:false, prevY: lp.y };
+    }
+
+    function shootBall(powerNorm){
+      if(!ball || ballsLeft<=0) return;
+
+      // Convert normalized speed to power
+      // powerNorm typical: 0.5~4 (depends device). We'll clamp.
+      const p = Math.max(0.4, Math.min(powerNorm, 4.5));
+
+      // Aim a bit towards current hoop X (arcade assist)
+      const lp = launchPoint();
+      const dx = (hoop.x - lp.x);
+      const aim = dx / 900; // keep small
+
+      // If flick too strong, overshoot easily (your requirement)
+      // Upward speed:
+      const vy = - (520 + p*260);  // more p = stronger upward
+      // Side speed:
+      const vx = (aim * (420 + p*120));
+
+      ball.x = lp.x; ball.y = lp.y;
+      ball.vx = vx;
+      ball.vy = vy;
+      ball.active = true;
+      ball.scored = false;
+      ball.prevY = ball.y;
+
+      ballsLeft--;
+      ballsPill.textContent = `Balls: ${ballsLeft}`;
+      ready = false;
+      fistStableFrames = 0;
+      mustOpenHand = true;
+      shotCooldown = 0.65; // seconds
+      setTip("Shot! Make a fist to load next ball");
+    }
+
+    // ------- Hoop movement -------
+    function updateHoop(dt){
+      if(hoopSpeed<=0) return;
+      hoop.x += hoop.dir * hoopSpeed * dt;
+      const margin = 80;
+      if(hoop.x < margin){ hoop.x = margin; hoop.dir = 1; }
+      if(hoop.x > innerWidth - margin){ hoop.x = innerWidth - margin; hoop.dir = -1; }
+    }
+
+    // ------- Ball update + scoring -------
+    function updateBall(dt){
+      if(!ball) return;
+
+      if(ball.active){
+        ball.prevY = ball.y;
+        ball.vy += GRAV * dt;
+        ball.x += ball.vx * dt;
+        ball.y += ball.vy * dt;
+
+        // Score check: ball crosses hoop line downward within rim radius
+        const rimY = hoop.y;
+        const rimR = hoop.width/2;
+
+        const crossedDown = (ball.prevY < rimY && ball.y >= rimY); // moving downward through rim Y
+        const withinX = Math.abs(ball.x - hoop.x) < (rimR - 6);
+
+        if(!ball.scored && crossedDown && withinX && ball.vy > 0){
+          ball.scored = true;
+          score += 10;
+          scorePill.textContent = `Score: ${score}`;
+          setTip("SWISH! +10");
+        }
+
+        // Miss conditions: off screen or below bottom
+        if(ball.y > innerHeight + 120 || ball.x < -120 || ball.x > innerWidth + 120 || ball.y < -220){
+          ball.active = false;
+          // prepare next ball only when fist ready again
+          if(ballsLeft > 0){
+            setTip("Make a fist to READY next ball");
+          } else {
+            // End game
+            gameOver = true;
+            if(score >= 100){
+              setTip(`YOU WIN! Score ${score}`);
+              setStatus("Win ✅");
+            } else {
+              setTip(`GAME OVER. Score ${score} (need 100 to win)`);
+              setStatus("Lose ❌");
+            }
+          }
+        }
+      } else {
+        // idle ball sits at launch point if exists
+        const lp = launchPoint();
+        ball.x = lp.x; ball.y = lp.y;
+      }
+    }
+
+    // ------- Draw -------
+    function draw(){
+      // Clear overlay canvas (video is behind)
+      ctx.clearRect(0,0,innerWidth,innerHeight);
+
+      // Hoop
+      ctx.save();
+      ctx.globalAlpha = 0.95;
+      ctx.lineWidth = 10;
+      ctx.strokeStyle = "rgba(255,255,255,0.95)";
+      // rim line
+      ctx.beginPath();
+      ctx.moveTo(hoop.x - hoop.width/2, hoop.y);
+      ctx.lineTo(hoop.x + hoop.width/2, hoop.y);
+      ctx.stroke();
+      // backboard (simple)
+      ctx.globalAlpha = 0.6;
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(hoop.x + hoop.width/2 + 14, hoop.y - 50);
+      ctx.lineTo(hoop.x + hoop.width/2 + 14, hoop.y + 50);
+      ctx.stroke();
+      ctx.restore();
+
+      // Launch guide
+      const lp = launchPoint();
+      ctx.save();
+      ctx.globalAlpha = 0.35;
+      ctx.fillStyle = "#fff";
+      ctx.beginPath();
+      ctx.arc(lp.x, lp.y, 5, 0, Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+
+      // Ball
+      if(ball){
+        ctx.save();
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = "rgba(255,170,40,0.95)";
+        ctx.beginPath();
+        ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI*2);
+        ctx.fill();
+
+        // highlight
+        ctx.globalAlpha = 0.25;
+        ctx.fillStyle = "#fff";
+        ctx.beginPath();
+        ctx.arc(ball.x - 5, ball.y - 6, ball.r*0.45, 0, Math.PI*2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Ready indicator
+      ctx.save();
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = ready ? "rgba(0,255,120,0.95)" : "rgba(255,255,255,0.6)";
+      ctx.font = "800 14px system-ui,-apple-system,Segoe UI,Roboto,Arial";
+      ctx.textAlign = "center";
+      ctx.fillText(ready ? "READY ✅ Flick to shoot" : "Make a fist to READY", innerWidth/2, innerHeight - 60);
+      ctx.restore();
+    }
+
+    // ------- MediaPipe setup -------
+    const hands = new Hands({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+    hands.setOptions({
+      maxNumHands: 1,
+      modelComplexity: 1,
+      minDetectionConfidence: 0.65,
+      minTrackingConfidence: 0.65
+    });
+
+    let lastSeenHandAt = 0;
+
+    hands.onResults((results) => {
+      const lm = results.multiHandLandmarks && results.multiHandLandmarks[0];
+      if(!lm){
+        if(performance.now() - lastSeenHandAt > 800){
+          setStatus("No hand detected (try brighter light).");
+        }
+        return;
+      }
+      lastSeenHandAt = performance.now();
+      setStatus("Hand detected ✅");
+
+      // If game ended, ignore input
+      if(gameOver) return;
+
+      // Cooldown reduces accidental double-shots
+      // (handled in main loop too)
+
+      // Require open hand before new READY (prevents spam)
+      if(mustOpenHand && isOpenEnough(lm)){
+        mustOpenHand = false;
+      }
+
+      const fist = isFist(lm);
+
+      // READY logic
+      if(fist && !mustOpenHand){
+        fistStableFrames++;
+        if(fistStableFrames >= 10 && !ready){
+          ready = true;
+          // Spawn a ball if none / inactive
+          if(!ball) spawnBall();
+          if(ball && ball.active === false){
+            // keep it parked
+          }
+          setTip("READY ✅ Now flick your index finger!");
+        }
+      } else {
+        fistStableFrames = Math.max(0, fistStableFrames - 2);
+        if(fistStableFrames === 0 && !ready){
+          // keep tip
+        }
+      }
+
+      // Flick detection only when READY and cooldown finished
+      const now = performance.now();
+      const dt = Math.max(1/120, (now - lastTime)/1000);
+      lastTime = now;
+
+      const v = computeIndexVelocity(lm, dt);
+      lastIndexVel = 0.75*lastIndexVel + 0.25*v;
+
+      // Extra signal: index extension amount
+      const idxExt = dist(lm[8], lm[5]); // bigger when index opens
+
+      // Trigger shot:
+      // - ready true
+      // - cooldown <= 0
+      // - index speed high OR extension high quickly
+      if(ready && shotCooldown <= 0){
+        const speedTrigger = lastIndexVel > 2.2;      // tune if needed
+        const extendTrigger = idxExt > 0.26 && lastIndexVel > 1.2;
+
+        if(speedTrigger || extendTrigger){
+          // power uses velocity; clamp inside shootBall()
+          shootBall(lastIndexVel);
+        }
+      }
+    });
+
+    async function startCamera(){
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user" },
+        audio: false
+      });
+      video.srcObject = stream;
+      await video.play();
+    }
+
+    // ------- Main loop -------
+    function loop(){
+      if(!started){
+        requestAnimationFrame(loop);
+        return;
+      }
+
+      const now = performance.now();
+      const dt = Math.min(0.033, (now - (loop._t || now))/1000);
+      loop._t = now;
+
+      if(!gameOver){
+        updateHoop(dt);
+        if(shotCooldown > 0) shotCooldown -= dt;
+
+        // If READY but no ball, spawn it
+        if(ready && !ball && ballsLeft > 0) spawnBall();
+        // If not ready and ball missing but balls remain, we wait for fist
+
+        // Update ball
+        updateBall(dt);
+
+        // If we used up balls and ball is inactive, end already handled in updateBall
+      }
+
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    async function startEverything(){
+      setStatus("Starting camera…");
+      await startCamera();
+      setStatus("Camera on ✅ Loading hand tracking…");
+      resetGame();
+
+      // Frame loop for hands
+      async function handsFrame(){
+        if(!started) return;
+        try{
+          await hands.send({ image: video });
+        }catch(e){
+          console.error(e);
+          setStatus("Hand model error (reload).");
+        }
+        requestAnimationFrame(handsFrame);
+      }
+      handsFrame();
+      loop();
+    }
+
+    startBtn.addEventListener('click', async () => {
+      startBtn.disabled = true;
+      startBtn.textContent = "Starting…";
+      try{
+        started = true;
+        await startEverything();
+        overlay.style.display = "none";
+      }catch(err){
+        console.error(err);
+        started = false;
+        startBtn.disabled = false;
+        startBtn.textContent = "Start (enable camera)";
+        setStatus("Camera blocked ❌ Allow camera permission and reload.");
+        alert("Camera blocked. Please allow Camera access in Safari and reload.\n\nSettings > Safari > Camera > Allow");
+      }
+    });
+
+    // Safety: show default status
+    setStatus("Not started");
+  </script>
+</body>
+</html>
